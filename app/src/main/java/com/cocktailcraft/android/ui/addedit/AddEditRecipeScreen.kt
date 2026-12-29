@@ -6,8 +6,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -19,20 +20,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cocktailcraft.android.data.local.entity.*
 import com.cocktailcraft.android.domain.repository.RemoteRecipe
+import com.cocktailcraft.android.ui.components.ManageCatalogDialog
+import com.cocktailcraft.android.ui.components.NewIngredientDialog
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddEditRecipeScreen(
     viewModel: AddEditRecipeViewModel,
     onNavigateBack: () -> Unit,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     var showAddIngredientDialog by remember { mutableStateOf(value = false) }
     var showManageCatalogDialog by remember { mutableStateOf(value = false) }
-    
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri -> viewModel.onImageSelected(uri) }
@@ -43,7 +47,15 @@ fun AddEditRecipeScreen(
         }
     }
 
+    LaunchedEffect(uiState.userMessage) {
+        uiState.userMessage?.let { message ->
+            snackbarHostState.showSnackbar(message)
+            viewModel.clearUserMessage()
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(if (uiState.recipeId == null) "Add Recipe" else "Edit Recipe") },
@@ -61,9 +73,13 @@ fun AddEditRecipeScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { viewModel.saveRecipe() },
+                onClick = {
+                    if (!uiState.isSaving) {
+                        viewModel.saveRecipe()
+                    }
+                },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Save Recipe") },
+                text = { Text(if (uiState.isSaving) "Saving..." else "Save Recipe") },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -93,8 +109,9 @@ fun AddEditRecipeScreen(
                         onValueChange = { viewModel.onNameChange(it) },
                         label = { Text("Recipe Name") },
                         modifier = Modifier.weight(1f),
+                        singleLine = true,
                     )
-                    
+
                     if (uiState.isFetching) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp))
                     } else {
@@ -112,7 +129,9 @@ fun AddEditRecipeScreen(
                     AsyncImage(
                         model = it,
                         contentDescription = null,
-                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
                         contentScale = ContentScale.Crop,
                     )
                 }
@@ -191,7 +210,7 @@ fun AddEditRecipeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                 )
-                
+
                 Spacer(Modifier.height(80.dp)) // Extra space for FAB
             }
         }
@@ -199,6 +218,8 @@ fun AddEditRecipeScreen(
 
     if (showAddIngredientDialog) {
         NewIngredientDialog(
+            title = "New Ingredient",
+            label = "Ingredient Name (e.g. Lime Juice)",
             onDismiss = { showAddIngredientDialog = false },
         ) { name ->
             viewModel.onAddNewIngredient(name)
@@ -225,89 +246,6 @@ fun AddEditRecipeScreen(
 }
 
 @Composable
-fun ManageCatalogDialog(
-    ingredients: List<IngredientEntity>,
-    usages: Map<Long, Int>,
-    onDismiss: () -> Unit,
-    onDelete: (IngredientEntity) -> Unit,
-    onRename: (IngredientEntity, String) -> Unit,
-) {
-    var editingIngredient by remember { mutableStateOf<IngredientEntity?>(null) }
-    var editName by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Manage Ingredient Catalog") },
-        text = {
-            Column {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(ingredients) { ingredient ->
-                        val usageCount = usages[ingredient.id] ?: 0
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            if (editingIngredient?.id == ingredient.id) {
-                                OutlinedTextField(
-                                    value = editName,
-                                    onValueChange = { editName = it },
-                                    modifier = Modifier.weight(1f),
-                                    trailingIcon = {
-                                        IconButton(onClick = { 
-                                            onRename(ingredient, editName)
-                                            editingIngredient = null
-                                        }) {
-                                            Icon(Icons.Default.Check, contentDescription = "Save")
-                                        }
-                                    },
-                                )
-                            } else {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(ingredient.name, style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        text = if (usageCount > 0) "Used in $usageCount items" else "Unused",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (usageCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                                    )
-                                }
-                                Row {
-                                    IconButton(
-                                        onClick = { 
-                                            editingIngredient = ingredient
-                                            editName = ingredient.name
-                                        }
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Rename")
-                                    }
-                                    IconButton(
-                                        onClick = { onDelete(ingredient) },
-                                        enabled = usageCount == 0,
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Delete, 
-                                            contentDescription = "Delete", 
-                                            tint = if (usageCount == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
-        },
-    )
-}
-
-@Composable
 fun SearchResultDialog(
     results: List<RemoteRecipe>,
     onSelected: (RemoteRecipe) -> Unit,
@@ -318,10 +256,12 @@ fun SearchResultDialog(
         title = { Text("Select Recipe") },
         text = {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(results) { recipe ->
+                itemsIndexed(results, key = { index, recipe -> "${index}_${recipe.name}" }) { _, recipe ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -353,39 +293,6 @@ fun SearchResultDialog(
 }
 
 @Composable
-fun NewIngredientDialog(
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
-    var name by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New Ingredient") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Ingredient Name (e.g. Lime Juice)") },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(name) }) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun IngredientRow(
     ingredient: IngredientInputState,
     availableIngredients: List<IngredientEntity>,
@@ -399,12 +306,12 @@ fun IngredientRow(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 ExposedDropdownMenuBox(
                     expanded = expanded,
                     onExpandedChange = { expanded = !expanded },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
                 ) {
                     OutlinedTextField(
                         value = ingredient.ingredient?.name ?: ingredient.pendingName ?: "Select Ingredient Type",
@@ -413,33 +320,44 @@ fun IngredientRow(
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                         modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth(),
                         textStyle = MaterialTheme.typography.bodyMedium,
-                        colors = if (ingredient.pendingName != null) OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = MaterialTheme.colorScheme.primary,
-                            unfocusedTextColor = MaterialTheme.colorScheme.primary
-                        ) else OutlinedTextFieldDefaults.colors()
+                        colors = if (ingredient.pendingName != null) {
+                            OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = MaterialTheme.colorScheme.primary,
+                                unfocusedTextColor = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            OutlinedTextFieldDefaults.colors()
+                        },
                     )
                     ExposedDropdownMenu(
                         expanded = expanded,
-                        onDismissRequest = { expanded = false }
+                        onDismissRequest = { expanded = false },
                     ) {
                         availableIngredients.forEach { ing ->
                             DropdownMenuItem(
                                 text = { Text(ing.name) },
                                 onClick = {
-                                    onUpdate { it.copy(ingredient = ing, pendingName = null, assignedBottleId = null, preferredBrand = null) }
+                                    onUpdate {
+                                        it.copy(
+                                            ingredient = ing,
+                                            pendingName = null,
+                                            assignedBottleId = null,
+                                            preferredBrand = null,
+                                        )
+                                    }
                                     expanded = false
-                                }
+                                },
                             )
                         }
                     }
                 }
-                
-                if (ingredient.preferredBrand == null && ((ingredient.ingredient != null) || (ingredient.pendingName != null))) {
+
+                if ((ingredient.preferredBrand == null) && ((ingredient.ingredient != null) || (ingredient.pendingName != null))) {
                     IconButton(onClick = { onUpdate { it.copy(preferredBrand = "") } }) {
                         Icon(Icons.Default.Add, contentDescription = "Specify Brand")
                     }
                 }
-                
+
                 IconButton(onClick = onRemove) {
                     Icon(Icons.Default.Delete, contentDescription = "Remove")
                 }
@@ -449,43 +367,54 @@ fun IngredientRow(
                 val ingredientName = ingredient.ingredient?.name ?: ingredient.pendingName ?: ""
                 val matchingBottles = inventory.filter { it.ingredientName.equals(ingredientName, ignoreCase = true) }
                 var brandExpanded by remember { mutableStateOf(false) }
-                
+
                 ExposedDropdownMenuBox(
                     expanded = brandExpanded,
                     onExpandedChange = { brandExpanded = !brandExpanded },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     OutlinedTextField(
                         value = ingredient.preferredBrand,
-                        onValueChange = { newBrand -> onUpdate { it.copy(preferredBrand = newBrand, assignedBottleId = null) } },
+                        onValueChange = { newBrand ->
+                            onUpdate { it.copy(preferredBrand = newBrand, assignedBottleId = null) }
+                        },
                         label = { Text("Specific Brand") },
-                        placeholder = { Text(if (matchingBottles.isEmpty()) "Type brand name..." else "Select or type brand...") },
-                        trailingIcon = { 
+                        placeholder = {
+                            Text(if (matchingBottles.isEmpty()) "Type brand name..." else "Select or type brand...")
+                        },
+                        trailingIcon = {
                             Row {
                                 if (matchingBottles.isNotEmpty()) {
                                     ExposedDropdownMenuDefaults.TrailingIcon(expanded = brandExpanded)
                                 }
-                                IconButton(onClick = { onUpdate { it.copy(preferredBrand = null, assignedBottleId = null) } }) {
+                                IconButton(
+                                    onClick = {
+                                        onUpdate { it.copy(preferredBrand = null, assignedBottleId = null) }
+                                    },
+                                ) {
                                     Icon(Icons.Default.Close, contentDescription = "Clear Brand")
                                 }
                             }
                         },
                         modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodySmall
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        singleLine = true,
                     )
-                    
+
                     if (matchingBottles.isNotEmpty()) {
                         ExposedDropdownMenu(
                             expanded = brandExpanded,
-                            onDismissRequest = { brandExpanded = false }
+                            onDismissRequest = { brandExpanded = false },
                         ) {
                             matchingBottles.forEach { bottle ->
                                 DropdownMenuItem(
                                     text = { Text(bottle.brandName) },
                                     onClick = {
-                                        onUpdate { it.copy(assignedBottleId = bottle.id, preferredBrand = bottle.brandName) }
+                                        onUpdate {
+                                            it.copy(assignedBottleId = bottle.id, preferredBrand = bottle.brandName)
+                                        }
                                         brandExpanded = false
-                                    }
+                                    },
                                 )
                             }
                         }
@@ -495,7 +424,7 @@ fun IngredientRow(
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedTextField(
                     value = if (ingredient.unit == IngredientUnit.TOP_UP) "" else ingredient.amount,
@@ -503,14 +432,15 @@ fun IngredientRow(
                     label = { Text("Amount") },
                     enabled = ingredient.unit != IngredientUnit.TOP_UP,
                     modifier = Modifier.weight(1f),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 )
-                
+
                 var unitExpanded by remember { mutableStateOf(false) }
                 ExposedDropdownMenuBox(
                     expanded = unitExpanded,
                     onExpandedChange = { unitExpanded = !unitExpanded },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
                 ) {
                     OutlinedTextField(
                         value = ingredient.unit.displayName,
@@ -518,11 +448,11 @@ fun IngredientRow(
                         readOnly = true,
                         label = { Text("Unit") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = unitExpanded) },
-                        modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth()
+                        modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth(),
                     )
                     ExposedDropdownMenu(
                         expanded = unitExpanded,
-                        onDismissRequest = { unitExpanded = false }
+                        onDismissRequest = { unitExpanded = false },
                     ) {
                         IngredientUnit.entries.forEach { unit ->
                             DropdownMenuItem(
@@ -530,7 +460,7 @@ fun IngredientRow(
                                 onClick = {
                                     onUpdate { it.copy(unit = unit) }
                                     unitExpanded = false
-                                }
+                                },
                             )
                         }
                     }

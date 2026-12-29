@@ -8,6 +8,7 @@ import com.cocktailcraft.android.data.local.entity.*
 import com.cocktailcraft.android.domain.repository.CocktailRepository
 import com.cocktailcraft.android.ui.navigation.Destination
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -21,92 +22,96 @@ data class RecipeDetailUiState(
     val selectedRating: RecipeVersionHistoryEntity? = null,
     val selectedRatingIngredients: List<IngredientSnapshot> = emptyList(),
     val matchingBottles: List<BottleStockEntity> = emptyList(),
-    val selectedIngredientName: String? = null
+    val selectedIngredientName: String? = null,
 )
 
 @HiltViewModel
 class RecipeDetailViewModel @Inject constructor(
     private val repository: CocktailRepository,
-    savedStateHandle: SavedStateHandle
+    savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private val recipeId: Long = savedStateHandle.toRoute<Destination.RecipeDetail>().recipeId
+    private val json = Json { ignoreUnknownKeys = true }
 
-    private val _uiState = MutableStateFlow(RecipeDetailUiState())
-    val uiState: StateFlow<RecipeDetailUiState> = _uiState.asStateFlow()
+    private val _currentTime = MutableStateFlow(System.currentTimeMillis())
+    private val _selectedRating = MutableStateFlow<RecipeVersionHistoryEntity?>(null)
+    private val _selectedRatingIngredients = MutableStateFlow<List<IngredientSnapshot>>(emptyList())
+    private val _matchingBottles = MutableStateFlow<List<BottleStockEntity>>(emptyList())
+    private val _selectedIngredientName = MutableStateFlow<String?>(null)
 
-    init {
-        loadRecipeData()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val recipeIngredientsFlow = _currentTime.flatMapLatest { now ->
+        repository.getIngredientsForRecipeFlow(recipeId, now)
     }
 
-    private fun loadRecipeData() {
-        val currentTime = System.currentTimeMillis()
+    val uiState: StateFlow<RecipeDetailUiState> = combine(
+        repository.getRecipeByIdFlow(recipeId),
+        recipeIngredientsFlow,
+        repository.getVersionHistory(recipeId),
+        combine(_selectedRating, _selectedRatingIngredients) { rating, ingredients -> rating to ingredients },
+        combine(_matchingBottles, _selectedIngredientName) { bottles, name -> bottles to name },
+    ) { recipe, ingredients, ratings, ratingSelection, bottleSelection ->
+        RecipeDetailUiState(
+            recipe = recipe,
+            ingredients = ingredients,
+            ratings = ratings,
+            isLoading = false,
+            selectedRating = ratingSelection.first,
+            selectedRatingIngredients = ratingSelection.second,
+            matchingBottles = bottleSelection.first,
+            selectedIngredientName = bottleSelection.second,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = RecipeDetailUiState(isLoading = true),
+    )
 
-        combine(
-            repository.getRecipeByIdFlow(recipeId),
-            repository.getIngredientsForRecipeFlow(recipeId, currentTime),
-            repository.getVersionHistory(recipeId)
-        ) { recipe, ingredients, ratings ->
-            Triple(recipe, ingredients, ratings)
-        }.onEach { (recipe, ingredients, ratings) ->
-            _uiState.update { 
-                it.copy(
-                    recipe = recipe,
-                    ingredients = ingredients,
-                    ratings = ratings,
-                    isLoading = false
-                )
-            }
-        }.launchIn(viewModelScope)
+    fun refreshTime() {
+        _currentTime.value = System.currentTimeMillis()
     }
 
     fun loadMatchingBottles(ingredientId: Long, ingredientName: String) {
         viewModelScope.launch {
             val bottles = repository.getBottlesForIngredient(ingredientId)
-            _uiState.update { 
-                it.copy(
-                    matchingBottles = bottles,
-                    selectedIngredientName = ingredientName
-                )
-            }
+            _matchingBottles.value = bottles
+            _selectedIngredientName.value = ingredientName
         }
     }
 
     fun clearMatchingBottles() {
-        _uiState.update { 
-            it.copy(
-                matchingBottles = emptyList(),
-                selectedIngredientName = null
-            )
-        }
+        _matchingBottles.value = emptyList()
+        _selectedIngredientName.value = null
     }
 
     fun addRating(rating: Float, notes: String?) {
-        val currentState = _uiState.value
+        val currentState = uiState.value
         val currentRecipe = currentState.recipe ?: return
-        
+
         viewModelScope.launch {
-            val snapshots = currentState.ingredients.map { 
+            val snapshots = currentState.ingredients.map {
                 IngredientSnapshot(
                     ingredientId = it.ingredientId,
                     ingredientName = it.ingredientName,
                     amount = it.amount,
                     unit = it.unit,
                     assignedBottleId = it.assignedBottleId,
-                    assignedBottleName = it.assignedBottleName
+                    assignedBottleName = it.assignedBottleName,
+                    preferredBrand = it.preferredBrand?.takeIf { brand -> brand.isNotBlank() },
                 )
             }
-            
+
             val nextRatingNumber = (currentState.ratings.maxOfOrNull { it.versionNumber } ?: 0) + 1
             val ratingEntry = RecipeVersionHistoryEntity(
                 recipeId = recipeId,
                 versionNumber = nextRatingNumber,
                 timestamp = System.currentTimeMillis(),
                 rating = rating,
-                tweakNotes = notes,
+                tweakNotes = notes?.trim()?.takeIf { it.isNotEmpty() },
                 instructions = currentRecipe.instructions,
                 glassType = currentRecipe.glassType,
-                ingredientsJson = Json.encodeToString(snapshots)
+                ingredientsJson = json.encodeToString(snapshots),
             )
             repository.addVersion(ratingEntry)
         }
@@ -116,7 +121,7 @@ class RecipeDetailViewModel @Inject constructor(
         viewModelScope.launch {
             val updated = version.copy(
                 rating = newRating,
-                tweakNotes = newNotes
+                tweakNotes = newNotes?.trim()?.takeIf { it.isNotEmpty() },
             )
             repository.updateVersion(updated)
             selectRating(null)
@@ -133,49 +138,60 @@ class RecipeDetailViewModel @Inject constructor(
     fun selectRating(rating: RecipeVersionHistoryEntity?) {
         val ingredients = if (rating != null) {
             try {
-                Json.decodeFromString<List<IngredientSnapshot>>(rating.ingredientsJson)
+                json.decodeFromString<List<IngredientSnapshot>>(rating.ingredientsJson)
             } catch (_: Exception) {
                 emptyList()
             }
         } else {
             emptyList()
         }
-        
-        _uiState.update { it.copy(selectedRating = rating, selectedRatingIngredients = ingredients) }
+
+        _selectedRating.value = rating
+        _selectedRatingIngredients.value = ingredients
     }
 
     fun restoreRating(rating: RecipeVersionHistoryEntity) {
-        val currentRecipe = _uiState.value.recipe ?: return
+        val currentRecipe = uiState.value.recipe ?: return
         viewModelScope.launch {
             val restoredRecipe = currentRecipe.copy(
                 instructions = rating.instructions,
-                glassType = rating.glassType
+                glassType = rating.glassType,
             )
-            
+
             val snapshots: List<IngredientSnapshot> = try {
-                Json.decodeFromString(rating.ingredientsJson)
+                json.decodeFromString(rating.ingredientsJson)
             } catch (_: Exception) {
                 emptyList()
             }
-            
-            val ingredientRefs = snapshots.map { 
+
+            val ingredientRefs = snapshots.mapNotNull { snapshot ->
+                val resolvedIngredientId = repository.getIngredientById(snapshot.ingredientId)?.id
+                    ?: snapshot.ingredientName.takeIf { it.isNotBlank() }?.let {
+                        repository.getOrCreateIngredient(it)
+                    }
+                    ?: return@mapNotNull null
+
+                val validBottleId = snapshot.assignedBottleId?.let { bottleId ->
+                    repository.getBottleById(bottleId)?.id
+                }
+
                 RecipeIngredientCrossRefEntity(
                     recipeId = recipeId,
-                    ingredientId = it.ingredientId,
-                    amount = it.amount,
-                    unit = it.unit,
-                    assignedBottleId = it.assignedBottleId
+                    ingredientId = resolvedIngredientId,
+                    amount = snapshot.amount,
+                    unit = snapshot.unit,
+                    assignedBottleId = validBottleId,
+                    preferredBrand = snapshot.preferredBrand?.takeIf { it.isNotBlank() },
                 )
             }
-            
+
             repository.saveRecipe(restoredRecipe, ingredientRefs)
             selectRating(null)
-            loadRecipeData() // Refresh UI
         }
     }
 
     fun deleteRecipe(onSuccess: () -> Unit) {
-        val recipe = _uiState.value.recipe ?: return
+        val recipe = uiState.value.recipe ?: return
         viewModelScope.launch {
             repository.deleteRecipe(recipe)
             onSuccess()

@@ -16,28 +16,40 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cocktailcraft.android.data.local.entity.CocktailRecipeEntity
 import com.cocktailcraft.android.data.local.entity.RecipeWithRating
+import com.cocktailcraft.android.ui.theme.readyStatusColor
 import com.cocktailcraft.android.util.OnShakeListener
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     viewModel: DashboardViewModel,
     onRecipeClick: (Long) -> Unit,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val context = LocalContext.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     var showMenu by remember { mutableStateOf(value = false) }
     var surpriseRecipe by remember { mutableStateOf<RecipeWithRating?>(null) }
+
+    LifecycleResumeEffect(Unit) {
+        viewModel.refreshTime()
+        onPauseOrDispose {}
+    }
+
+    LaunchedEffect(uiState.userMessage) {
+        uiState.userMessage?.let { message ->
+            snackbarHostState.showSnackbar(message)
+            viewModel.clearUserMessage()
+        }
+    }
 
     fun pickSurpriseRecipe() {
         val availableCandidates = uiState.recipes.filter { it.averageRating == null || it.averageRating > 2.0f }
@@ -62,27 +74,24 @@ fun DashboardScreen(
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
-        uri?.let {
-            viewModel.exportBackup(context, it)
-        }
+        uri?.let { viewModel.exportBackup(it) }
     }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        uri?.let {
-            viewModel.restoreBackup(context, it) {
-                // Refresh or notify
-            }
-        }
+        uri?.let { viewModel.restoreBackup(it) }
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { 
+                title = {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(end = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -90,7 +99,11 @@ fun DashboardScreen(
                         Text(
                             text = "${uiState.recipes.size} Ready",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (uiState.recipes.isNotEmpty()) Color(0xFF4CAF50) else MaterialTheme.colorScheme.outline,
+                            color = if (uiState.recipes.isNotEmpty()) {
+                                MaterialTheme.colorScheme.readyStatusColor
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
                         )
                     }
                 },
@@ -101,7 +114,7 @@ fun DashboardScreen(
                         }
                         DropdownMenu(
                             expanded = showMenu,
-                            onDismissRequest = { showMenu = false }
+                            onDismissRequest = { showMenu = false },
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Export Bar Backup") },
@@ -109,7 +122,7 @@ fun DashboardScreen(
                                 onClick = {
                                     showMenu = false
                                     createDocumentLauncher.launch("cocktail_backup.zip")
-                                }
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text("Restore from Backup") },
@@ -117,15 +130,15 @@ fun DashboardScreen(
                                 onClick = {
                                     showMenu = false
                                     openDocumentLauncher.launch(
-                                        arrayOf("application/zip", "application/json", "application/octet-stream", "*/*")
+                                        arrayOf("application/zip", "application/json", "application/octet-stream", "*/*"),
                                     )
-                                }
+                                },
                             )
                         }
                     }
-                }
+                },
             )
-        }
+        },
     ) { padding ->
         if (uiState.isLoading) {
             Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -136,21 +149,21 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(32.dp)
+                    modifier = Modifier.padding(32.dp),
                 ) {
                     Text(
                         text = "Your bar is empty!",
-                        style = MaterialTheme.typography.headlineSmall
+                        style = MaterialTheme.typography.headlineSmall,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Add some bottles to your inventory and recipes to your library to get started.",
                         style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -160,30 +173,30 @@ fun DashboardScreen(
                     .fillMaxSize()
                     .padding(padding),
                 contentPadding = PaddingValues(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (uiState.recipes.isNotEmpty()) {
-                    item {
+                    item(key = "header_ready") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "What You Can Make Now",
-                                style = MaterialTheme.typography.titleLarge
+                                style = MaterialTheme.typography.titleLarge,
                             )
                             FilledTonalButton(
                                 onClick = { pickSurpriseRecipe() },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text("🎲 Surprise Me")
                             }
                         }
                     }
-                    items(uiState.recipes) { item ->
+                    items(uiState.recipes, key = { "ready_${it.recipe.id}" }) { item ->
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                             RecipeItem(
                                 recipe = item.recipe,
@@ -194,15 +207,15 @@ fun DashboardScreen(
                 }
 
                 if (uiState.unratedRecipes.isNotEmpty()) {
-                    item {
+                    item(key = "header_unrated") {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = "Try These Next (Unrated)",
                             style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
-                    items(uiState.unratedRecipes) { item ->
+                    items(uiState.unratedRecipes, key = { "unrated_${it.recipe.id}" }) { item ->
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                             RecipeItem(
                                 recipe = item.recipe,
@@ -223,7 +236,7 @@ fun DashboardScreen(
             onRecipeClick = { id ->
                 surpriseRecipe = null
                 onRecipeClick(id)
-            }
+            },
         )
     }
 }
@@ -244,14 +257,14 @@ fun SurpriseRecipeDialog(
             Text(
                 text = "Tonight's Choice",
                 modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
             )
         },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 recipe.imageUri?.let { uri ->
                     AsyncImage(
@@ -261,14 +274,14 @@ fun SurpriseRecipeDialog(
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
                             .clip(MaterialTheme.shapes.medium),
-                        contentScale = ContentScale.Fit
+                        contentScale = ContentScale.Fit,
                     )
                 }
 
                 Text(
                     text = recipe.name,
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
                 )
 
                 if (rating != null) {
@@ -277,21 +290,21 @@ fun SurpriseRecipeDialog(
                             imageVector = Icons.Default.Star,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                         Spacer(Modifier.width(4.dp))
                         val displayRating = (rating * 10).roundToInt() / 10f
                         Text(
                             text = "$displayRating / 5.0",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 } else {
                     Text(
                         text = "Unrated",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
+                        color = MaterialTheme.colorScheme.outline,
                     )
                 }
             }
@@ -299,12 +312,12 @@ fun SurpriseRecipeDialog(
         confirmButton = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedButton(
                     onClick = onReshuffle,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
                     Text("🎲 Reshuffle")
                 }
@@ -314,12 +327,12 @@ fun SurpriseRecipeDialog(
                         onRecipeClick(recipe.id)
                     },
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
                     Text("🍸 Let's Make It!")
                 }
             }
-        }
+        },
     )
 }
 
@@ -330,47 +343,49 @@ fun RecipeItem(
     onClick: () -> Unit,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp), 
+            modifier = Modifier.padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             recipe.imageUri?.let {
                 AsyncImage(
                     model = it,
                     contentDescription = null,
                     modifier = Modifier.size(64.dp),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Crop,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = recipe.name, 
+                        text = recipe.name,
                         style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
                     )
-                    
+
                     if (averageRating != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Star,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                             Spacer(Modifier.width(4.dp))
                             val displayRating = (averageRating * 10).roundToInt() / 10f
                             Text(
                                 text = displayRating.toString(),
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }

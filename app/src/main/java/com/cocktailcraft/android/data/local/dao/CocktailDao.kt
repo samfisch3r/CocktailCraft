@@ -10,7 +10,7 @@ interface CocktailDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertIngredient(ingredient: IngredientEntity): Long
 
-    @Query("SELECT * FROM ingredient ORDER BY name ASC")
+    @Query("SELECT * FROM ingredient ORDER BY name COLLATE NOCASE ASC")
     fun getAllIngredients(): Flow<List<IngredientEntity>>
 
     @Query("SELECT * FROM ingredient WHERE id = :id")
@@ -31,21 +31,38 @@ interface CocktailDao {
     @Query("UPDATE recipe_ingredient_xref SET ingredientId = :targetId WHERE ingredientId = :oldId")
     suspend fun updateRecipeIngredientId(oldId: Long, targetId: Long)
 
-    @Query("""
-        SELECT (
-            SELECT COUNT(*) FROM bottle_stock WHERE ingredientId = :ingredientId
-        ) + (
-            SELECT COUNT(*) FROM recipe_ingredient_xref WHERE ingredientId = :ingredientId
-        )
-    """)
-    suspend fun getIngredientUsageCount(ingredientId: Long): Int
+    @Query(
+        """
+        SELECT
+            i.id AS ingredientId,
+            (SELECT COUNT(*) FROM bottle_stock WHERE ingredientId = i.id) +
+            (SELECT COUNT(*) FROM recipe_ingredient_xref WHERE ingredientId = i.id) AS usageCount
+        FROM ingredient i
+        """
+    )
+    fun getAllIngredientUsageCounts(): Flow<List<IngredientUsageCount>>
 
-    @Query("""
-        DELETE FROM ingredient 
-        WHERE id NOT IN (SELECT ingredientId FROM bottle_stock)
-        AND id NOT IN (SELECT ingredientId FROM recipe_ingredient_xref)
-    """)
-    suspend fun deleteUnusedIngredients()
+    @Transaction
+    suspend fun getOrCreateIngredient(name: String, isPerishable: Boolean = false): Long {
+        val trimmed = name.trim()
+        val existing = getIngredientByName(trimmed)
+        if (existing != null) return existing.id
+        return insertIngredient(IngredientEntity(name = trimmed, isPerishable = isPerishable))
+    }
+
+    @Transaction
+    suspend fun renameOrMergeIngredient(ingredient: IngredientEntity, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        val existing = getIngredientByName(trimmed)
+        if (existing != null && existing.id != ingredient.id) {
+            updateBottleIngredientId(ingredient.id, existing.id)
+            updateRecipeIngredientId(ingredient.id, existing.id)
+            deleteIngredient(ingredient)
+        } else {
+            updateIngredient(ingredient.copy(name = trimmed))
+        }
+    }
 
     // --- Bottles ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -60,26 +77,30 @@ interface CocktailDao {
     @Query("DELETE FROM bottle_stock WHERE id = :bottleId")
     suspend fun deleteBottle(bottleId: Long)
 
-    @Query("""
-        SELECT 
-            b.id, 
-            b.name as brandName, 
-            i.name as ingredientName, 
+    @Query(
+        """
+        SELECT
+            b.id,
+            b.name AS brandName,
+            i.name AS ingredientName,
             b.notes,
             b.expiresAt,
             b.imageUri,
             b.inStock
         FROM bottle_stock b
         JOIN ingredient i ON b.ingredientId = i.id
-        ORDER BY i.name ASC, b.name ASC
-    """)
+        ORDER BY i.name COLLATE NOCASE ASC, b.name COLLATE NOCASE ASC
+        """
+    )
     fun getAllBottles(): Flow<List<BottleItem>>
 
-    @Query("""
+    @Query(
+        """
         SELECT b.* FROM bottle_stock b
         JOIN ingredient i ON b.ingredientId = i.id
         WHERE i.id = :ingredientId
-    """)
+        """
+    )
     suspend fun getBottlesForIngredient(ingredientId: Long): List<BottleStockEntity>
 
     // --- Recipes ---
@@ -101,150 +122,175 @@ interface CocktailDao {
     @Query("DELETE FROM recipe_ingredient_xref WHERE recipeId = :recipeId")
     suspend fun deleteIngredientsForRecipe(recipeId: Long)
 
-    @Query("""
-        SELECT 
-            i.id as ingredientId, 
-            i.name as ingredientName, 
-            xref.amount, 
+    @Transaction
+    suspend fun saveRecipeWithIngredients(
+        recipe: CocktailRecipeEntity,
+        ingredients: List<RecipeIngredientCrossRefEntity>,
+    ) {
+        val recipeId = if (recipe.id > 0) {
+            updateRecipe(recipe)
+            recipe.id
+        } else {
+            insertRecipe(recipe)
+        }
+        deleteIngredientsForRecipe(recipeId)
+        insertRecipeIngredients(ingredients.map { it.copy(recipeId = recipeId) })
+    }
+
+    @Query(
+        """
+        SELECT
+            i.id AS ingredientId,
+            i.name AS ingredientName,
+            xref.amount,
             xref.unit,
             xref.assignedBottleId,
             xref.preferredBrand,
-            b_assigned.name as assignedBottleName,
-            CASE 
-                WHEN xref.assignedBottleId IS NOT NULL THEN 
+            b_assigned.name AS assignedBottleName,
+            CASE
+                WHEN xref.assignedBottleId IS NOT NULL THEN
                     (SELECT COUNT(*) FROM bottle_stock WHERE id = xref.assignedBottleId AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) > 0
-                WHEN xref.preferredBrand IS NOT NULL THEN 
+                WHEN xref.preferredBrand IS NOT NULL AND TRIM(xref.preferredBrand) != '' THEN
                     (SELECT COUNT(*) FROM bottle_stock WHERE ingredientId = i.id AND LOWER(name) = LOWER(xref.preferredBrand) AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) > 0
-                ELSE 
+                ELSE
                     (SELECT COUNT(*) FROM bottle_stock WHERE ingredientId = i.id AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) > 0
-            END as isAvailable,
-            (SELECT GROUP_CONCAT(name, ', ') FROM bottle_stock WHERE ingredientId = i.id AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) as bottleNames
+            END AS isAvailable,
+            (SELECT GROUP_CONCAT(name, ', ') FROM bottle_stock WHERE ingredientId = i.id AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) AS bottleNames
         FROM recipe_ingredient_xref AS xref
         JOIN ingredient AS i ON xref.ingredientId = i.id
         LEFT JOIN bottle_stock AS b_assigned ON xref.assignedBottleId = b_assigned.id
         WHERE xref.recipeId = :recipeId
-    """)
+        """
+    )
     suspend fun getDetailedIngredientsForRecipe(recipeId: Long, currentTime: Long): List<RecipeIngredient>
 
-    @Query("""
-        SELECT 
-            i.id as ingredientId, 
-            i.name as ingredientName, 
-            xref.amount, 
+    @Query(
+        """
+        SELECT
+            i.id AS ingredientId,
+            i.name AS ingredientName,
+            xref.amount,
             xref.unit,
             xref.assignedBottleId,
             xref.preferredBrand,
-            b_assigned.name as assignedBottleName,
-            CASE 
-                WHEN xref.assignedBottleId IS NOT NULL THEN 
+            b_assigned.name AS assignedBottleName,
+            CASE
+                WHEN xref.assignedBottleId IS NOT NULL THEN
                     (SELECT COUNT(*) FROM bottle_stock WHERE id = xref.assignedBottleId AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) > 0
-                WHEN xref.preferredBrand IS NOT NULL THEN 
+                WHEN xref.preferredBrand IS NOT NULL AND TRIM(xref.preferredBrand) != '' THEN
                     (SELECT COUNT(*) FROM bottle_stock WHERE ingredientId = i.id AND LOWER(name) = LOWER(xref.preferredBrand) AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) > 0
-                ELSE 
+                ELSE
                     (SELECT COUNT(*) FROM bottle_stock WHERE ingredientId = i.id AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) > 0
-            END as isAvailable,
-            (SELECT GROUP_CONCAT(name, ', ') FROM bottle_stock WHERE ingredientId = i.id AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) as bottleNames
+            END AS isAvailable,
+            (SELECT GROUP_CONCAT(name, ', ') FROM bottle_stock WHERE ingredientId = i.id AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)) AS bottleNames
         FROM recipe_ingredient_xref AS xref
         JOIN ingredient AS i ON xref.ingredientId = i.id
         LEFT JOIN bottle_stock AS b_assigned ON xref.assignedBottleId = b_assigned.id
         WHERE xref.recipeId = :recipeId
-    """)
+        """
+    )
     fun getDetailedIngredientsForRecipeFlow(recipeId: Long, currentTime: Long): Flow<List<RecipeIngredient>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRecipeIngredient(crossRef: RecipeIngredientCrossRefEntity)
-
     @Transaction
-    @Query("""
-        SELECT 
+    @Query(
+        """
+        SELECT DISTINCT
             r.*,
             (
                 SELECT COUNT(*) FROM recipe_ingredient_xref xref
                 JOIN ingredient i ON xref.ingredientId = i.id
-                WHERE xref.recipeId = r.id 
+                WHERE xref.recipeId = r.id
                 AND (
-                    (assignedBottleId IS NULL AND preferredBrand IS NULL AND xref.ingredientId NOT IN (
-                        SELECT ingredientId FROM bottle_stock 
+                    (assignedBottleId IS NULL AND (preferredBrand IS NULL OR TRIM(preferredBrand) = '') AND xref.ingredientId NOT IN (
+                        SELECT ingredientId FROM bottle_stock
                         WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)
                     ))
                     OR
                     (assignedBottleId IS NOT NULL AND assignedBottleId NOT IN (
-                        SELECT id FROM bottle_stock 
+                        SELECT id FROM bottle_stock
                         WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)
                     ))
                     OR
-                    (preferredBrand IS NOT NULL AND assignedBottleId IS NULL AND xref.ingredientId NOT IN (
-                        SELECT ingredientId FROM bottle_stock 
+                    (preferredBrand IS NOT NULL AND TRIM(preferredBrand) != '' AND assignedBottleId IS NULL AND xref.ingredientId NOT IN (
+                        SELECT ingredientId FROM bottle_stock
                         WHERE LOWER(name) = LOWER(xref.preferredBrand) AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)
                     ))
                 )
-            ) as missingCount,
-            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) as averageRating
+            ) AS missingCount,
+            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) AS averageRating
         FROM cocktail_recipe r
         JOIN recipe_ingredient_xref xref ON r.id = xref.recipeId
         JOIN bottle_stock b ON xref.ingredientId = b.ingredientId
         WHERE b.id = :bottleId AND b.inStock = 1 AND (b.expiresAt IS NULL OR b.expiresAt > :currentTime)
-        ORDER BY missingCount ASC, name ASC
-    """)
+        ORDER BY missingCount ASC, r.name COLLATE NOCASE ASC
+        """
+    )
     fun getRecipesMatchingBottleWithMissingCount(bottleId: Long, currentTime: Long): Flow<List<RecipeWithMissingCount>>
 
-    @Query("""
-        SELECT 
+    @Query(
+        """
+        SELECT
             r.*,
-            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) as averageRating
+            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) AS averageRating
         FROM cocktail_recipe r
-        WHERE id NOT IN (
+        WHERE EXISTS (SELECT 1 FROM recipe_ingredient_xref WHERE recipeId = r.id)
+        AND id NOT IN (
             SELECT recipeId FROM recipe_ingredient_xref xref
             JOIN ingredient i ON xref.ingredientId = i.id
-            WHERE 
-                (assignedBottleId IS NULL AND preferredBrand IS NULL AND xref.ingredientId NOT IN (SELECT ingredientId FROM bottle_stock WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)))
+            WHERE
+                (assignedBottleId IS NULL AND (preferredBrand IS NULL OR TRIM(preferredBrand) = '') AND xref.ingredientId NOT IN (SELECT ingredientId FROM bottle_stock WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)))
                 OR
                 (assignedBottleId IS NOT NULL AND assignedBottleId NOT IN (SELECT id FROM bottle_stock WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)))
                 OR
-                (preferredBrand IS NOT NULL AND assignedBottleId IS NULL AND xref.ingredientId NOT IN (SELECT ingredientId FROM bottle_stock WHERE LOWER(name) = LOWER(xref.preferredBrand) AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)))
+                (preferredBrand IS NOT NULL AND TRIM(preferredBrand) != '' AND assignedBottleId IS NULL AND xref.ingredientId NOT IN (SELECT ingredientId FROM bottle_stock WHERE LOWER(name) = LOWER(xref.preferredBrand) AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)))
         )
         ORDER BY (CASE WHEN (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) IS NULL THEN 0 ELSE 1 END) ASC, r.name COLLATE NOCASE ASC
-    """)
+        """
+    )
     fun getAvailableRecipesWithRating(currentTime: Long): Flow<List<RecipeWithRating>>
 
-    @Query("""
-        SELECT 
+    @Query(
+        """
+        SELECT
             r.*,
-            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) as averageRating
+            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) AS averageRating
         FROM cocktail_recipe r
         WHERE id NOT IN (SELECT DISTINCT recipeId FROM recipe_version_history)
         ORDER BY id DESC
-    """)
+        """
+    )
     fun getUnratedRecipesWithRating(): Flow<List<RecipeWithRating>>
 
-    @Query("""
-        SELECT 
+    @Query(
+        """
+        SELECT
             r.*,
             (
                 SELECT COUNT(*) FROM recipe_ingredient_xref xref
                 JOIN ingredient i ON xref.ingredientId = i.id
-                WHERE xref.recipeId = r.id 
+                WHERE xref.recipeId = r.id
                 AND (
-                    (assignedBottleId IS NULL AND preferredBrand IS NULL AND xref.ingredientId NOT IN (
-                        SELECT ingredientId FROM bottle_stock 
+                    (assignedBottleId IS NULL AND (preferredBrand IS NULL OR TRIM(preferredBrand) = '') AND xref.ingredientId NOT IN (
+                        SELECT ingredientId FROM bottle_stock
                         WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)
                     ))
                     OR
                     (assignedBottleId IS NOT NULL AND assignedBottleId NOT IN (
-                        SELECT id FROM bottle_stock 
+                        SELECT id FROM bottle_stock
                         WHERE inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)
                     ))
                     OR
-                    (preferredBrand IS NOT NULL AND assignedBottleId IS NULL AND xref.ingredientId NOT IN (
-                        SELECT ingredientId FROM bottle_stock 
+                    (preferredBrand IS NOT NULL AND TRIM(preferredBrand) != '' AND assignedBottleId IS NULL AND xref.ingredientId NOT IN (
+                        SELECT ingredientId FROM bottle_stock
                         WHERE LOWER(name) = LOWER(xref.preferredBrand) AND inStock = 1 AND (expiresAt IS NULL OR expiresAt > :currentTime)
                     ))
                 )
-            ) as missingCount,
-            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) as averageRating
+            ) AS missingCount,
+            (SELECT AVG(rating) FROM recipe_version_history WHERE recipeId = r.id) AS averageRating
         FROM cocktail_recipe r
         ORDER BY r.name COLLATE NOCASE ASC
-    """)
+        """
+    )
     fun getAllRecipesWithMissingCount(currentTime: Long): Flow<List<RecipeWithMissingCount>>
 
     @Query("SELECT * FROM cocktail_recipe")
@@ -263,12 +309,23 @@ interface CocktailDao {
     suspend fun getAllIngredientsSync(): List<IngredientEntity>
 
     @Transaction
-    suspend fun clearAllData() {
-        deleteAllBottles()
+    suspend fun restoreFullBackup(
+        ingredients: List<IngredientEntity>,
+        bottles: List<BottleStockEntity>,
+        recipes: List<CocktailRecipeEntity>,
+        ingredientRefs: List<RecipeIngredientCrossRefEntity>,
+        ratings: List<RecipeVersionHistoryEntity>,
+    ) {
+        deleteAllRatings()
         deleteAllRecipeIngredients()
         deleteAllRecipes()
+        deleteAllBottles()
         deleteAllIngredients()
-        deleteAllRatings()
+        insertIngredients(ingredients)
+        insertBottles(bottles)
+        insertRecipes(recipes)
+        insertRecipeIngredients(ingredientRefs)
+        insertRatings(ratings)
     }
 
     @Query("DELETE FROM bottle_stock")

@@ -2,11 +2,19 @@ package com.cocktailcraft.android.util
 
 import android.content.Context
 import android.net.Uri
-import androidx.core.net.toUri
 import com.cocktailcraft.android.domain.model.BarBackup
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import java.io.*
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.net.URI
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -16,33 +24,62 @@ import javax.inject.Singleton
 
 @Singleton
 class FilePersistenceHelper @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val archiveCodec = BackupArchiveCodec()
 
     /**
-     * Copies an image from a system Uri to the app's internal storage.
+     * Copies an image from a system Uri to the app's internal storage on Dispatchers.IO.
      * Returns the local Uri of the saved file.
      */
-    fun saveImageToInternalStorage(uri: Uri): Uri? {
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
+    suspend fun saveImageToInternalStorage(uri: Uri): Uri? = withContext(Dispatchers.IO) {
+        val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
         val fileName = "recipe_${UUID.randomUUID()}.jpg"
-        val imagesDir = File(context.filesDir, "images")
-        
+        val imagesDir = File(context.filesDir, IMAGES_DIR_NAME)
+
         if (!imagesDir.exists()) {
             imagesDir.mkdirs()
         }
-        
+
         val file = File(imagesDir, fileName)
-        val outputStream = FileOutputStream(file)
-        
         inputStream.use { input ->
-            outputStream.use { output ->
+            FileOutputStream(file).use { output ->
                 input.copyTo(output)
             }
         }
-        
-        return Uri.fromFile(file)
+
+        Uri.fromFile(file)
+    }
+
+    suspend fun exportBackupToUri(backup: BarBackup, uri: Uri) = withContext(Dispatchers.IO) {
+        val outputStream = context.contentResolver.openOutputStream(uri)
+            ?: error("Unable to open output stream for backup destination.")
+        outputStream.use { stream ->
+            archiveCodec.exportBackupZip(backup, stream)
+        }
+    }
+
+    suspend fun importBackupFromUri(uri: Uri): BarBackup = withContext(Dispatchers.IO) {
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: error("Unable to open input stream for backup file.")
+        val imagesDir = File(context.filesDir, IMAGES_DIR_NAME)
+        inputStream.use { stream ->
+            archiveCodec.importBackupZip(stream, imagesDir)
+        }
+    }
+
+    companion object {
+        private const val IMAGES_DIR_NAME = "images"
+    }
+}
+
+/**
+ * Pure JVM codec for ZIP and legacy JSON bar backups so it can be unit-tested without Android dependencies.
+ */
+internal class BackupArchiveCodec {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
     }
 
     fun exportBackupZip(backup: BarBackup, outputStream: OutputStream) {
@@ -50,129 +87,132 @@ class FilePersistenceHelper @Inject constructor(
         val zipOut = ZipOutputStream(BufferedOutputStream(outputStream))
 
         // 1. Write backup.json entry
-        val jsonEntry = ZipEntry("backup.json")
-        zipOut.putNextEntry(jsonEntry)
+        zipOut.putNextEntry(ZipEntry(BACKUP_JSON_ENTRY))
         zipOut.write(jsonString.toByteArray(Charsets.UTF_8))
         zipOut.closeEntry()
 
-        // 2. Collect local image files from app images directory and referenced URIs
-        val imagesDir = File(context.filesDir, "images")
-        val localImageFiles = mutableSetOf<File>()
-
-        if (imagesDir.exists() && imagesDir.isDirectory) {
-            imagesDir.listFiles()?.filter { it.isFile }?.let {
-                localImageFiles.addAll(it)
-            }
+        // 2. Collect only local image files actively referenced by recipes or bottles
+        val referencedFiles = linkedMapOf<String, File>()
+        val referencedUris = buildList {
+            backup.recipes.forEach { it.imageUri?.let(::add) }
+            backup.bottles.forEach { it.imageUri?.let(::add) }
         }
-
-        val referencedUris = (backup.recipes.mapNotNull { it.imageUri } + backup.bottles.mapNotNull { it.imageUri })
         for (uriStr in referencedUris) {
-            if (uriStr.startsWith("file:") || uriStr.startsWith("/")) {
-                val path = try {
-                    uriStr.toUri().path ?: uriStr
-                } catch (_: Exception) {
-                    uriStr
-                }
-                val f = File(path)
-                if (f.exists() && f.isFile) {
-                    localImageFiles.add(f)
-                }
+            val file = resolveLocalFile(uriStr)
+            if (file != null && file.exists() && file.isFile) {
+                referencedFiles.putIfAbsent(file.name, file)
             }
         }
 
-        // 3. Write each image file into images/ entry in the ZIP
-        for (file in localImageFiles) {
+        // 3. Write each referenced image into images/
+        for (entry in referencedFiles) {
             try {
-                val entry = ZipEntry("images/${file.name}")
-                zipOut.putNextEntry(entry)
-                file.inputStream().use { input ->
+                zipOut.putNextEntry(ZipEntry("$IMAGES_PREFIX${entry.key}"))
+                entry.value.inputStream().use { input ->
                     input.copyTo(zipOut)
                 }
                 zipOut.closeEntry()
             } catch (_: Exception) {
-                // Ignore individual image read failures
+                // Skip unreadable image files without failing the entire backup
             }
         }
 
         zipOut.finish()
+        zipOut.flush()
     }
 
-    fun importBackupZip(inputStream: InputStream): BarBackup {
-        val bytes = inputStream.readBytes()
-        val isZip = bytes.size >= 4 &&
-                (bytes[0] == 0x50.toByte()) && // 'P'
-                (bytes[1] == 0x4B.toByte()) && // 'K'
-                (bytes[2] == 0x03.toByte()) &&
-                (bytes[3] == 0x04.toByte())
+    fun importBackupZip(inputStream: InputStream, imagesDir: File): BarBackup {
+        val pushbackStream = PushbackInputStream(BufferedInputStream(inputStream), ZIP_HEADER_SIZE)
+        val header = ByteArray(ZIP_HEADER_SIZE)
+        val bytesRead = pushbackStream.read(header)
+        if (bytesRead > 0) {
+            pushbackStream.unread(header, 0, bytesRead)
+        }
+
+        val isZip = (bytesRead == ZIP_HEADER_SIZE) &&
+            (header[0] == 0x50.toByte()) && // 'P'
+            (header[1] == 0x4B.toByte()) && // 'K'
+            (header[2] == 0x03.toByte()) &&
+            (header[3] == 0x04.toByte())
 
         if (!isZip) {
             // Fallback for legacy plain JSON backups
-            val jsonString = String(bytes, Charsets.UTF_8)
+            val jsonString = pushbackStream.bufferedReader(Charsets.UTF_8).readText()
             return json.decodeFromString<BarBackup>(jsonString)
         }
 
-        val imagesDir = File(context.filesDir, "images")
         if (!imagesDir.exists()) {
             imagesDir.mkdirs()
         }
+        val canonicalImagesDir = imagesDir.canonicalFile
 
         var backupJsonString: String? = null
-        val zipIn = ZipInputStream(ByteArrayInputStream(bytes))
-        var entry: ZipEntry? = zipIn.nextEntry
-
-        while (entry != null) {
-            val name = entry.name
-            if (name == "backup.json" || name.endsWith("/backup.json")) {
-                backupJsonString = zipIn.bufferedReader(Charsets.UTF_8).readText()
-            } else if (name.startsWith("images/") && !entry.isDirectory) {
-                val fileName = File(name).name
-                if (fileName.isNotBlank()) {
-                    val targetFile = File(imagesDir, fileName)
-                    FileOutputStream(targetFile).use { out ->
-                        zipIn.copyTo(out)
+        ZipInputStream(pushbackStream).use { zipIn ->
+            var entry: ZipEntry? = zipIn.nextEntry
+            while (entry != null) {
+                val name = entry.name
+                if (name == BACKUP_JSON_ENTRY || name.endsWith("/$BACKUP_JSON_ENTRY")) {
+                    backupJsonString = zipIn.readBytes().toString(Charsets.UTF_8)
+                } else if (name.startsWith(IMAGES_PREFIX) && !entry.isDirectory) {
+                    val fileName = File(name).name
+                    if (fileName.isNotBlank() && fileName != "." && fileName != "..") {
+                        val targetFile = File(imagesDir, fileName)
+                        if (targetFile.canonicalFile.parentFile == canonicalImagesDir) {
+                            FileOutputStream(targetFile).use { out ->
+                                zipIn.copyTo(out)
+                            }
+                        }
                     }
                 }
+                zipIn.closeEntry()
+                entry = zipIn.nextEntry
             }
-            zipIn.closeEntry()
-            entry = zipIn.nextEntry
         }
 
-        if (backupJsonString == null) {
-            error("Invalid backup archive: backup.json missing.")
-        }
+        val jsonPayload = backupJsonString
+            ?: error("Invalid backup archive: $BACKUP_JSON_ENTRY missing.")
 
-        val rawBackup = json.decodeFromString<BarBackup>(backupJsonString)
+        val rawBackup = json.decodeFromString<BarBackup>(jsonPayload)
 
-        // Update local image URIs in recipes and bottles to point to extracted files in filesDir/images
         val updatedRecipes = rawBackup.recipes.map { recipe ->
-            recipe.imageUri?.let { uriStr ->
-                if (uriStr.startsWith("file:") || uriStr.startsWith("/") || uriStr.startsWith("images/")) {
-                    val fileName = File(try { uriStr.toUri().path ?: uriStr } catch (_: Exception) { uriStr }).name
-                    val extractedFile = File(imagesDir, fileName)
-                    if (extractedFile.exists()) {
-                        return@map recipe.copy(imageUri = Uri.fromFile(extractedFile).toString())
-                    }
-                }
-            }
-            recipe
+            val remappedUri = remapExtractedImageUri(recipe.imageUri, imagesDir)
+            if (remappedUri != recipe.imageUri) recipe.copy(imageUri = remappedUri) else recipe
         }
 
         val updatedBottles = rawBackup.bottles.map { bottle ->
-            bottle.imageUri?.let { uriStr ->
-                if (uriStr.startsWith("file:") || uriStr.startsWith("/") || uriStr.startsWith("images/")) {
-                    val fileName = File(try { uriStr.toUri().path ?: uriStr } catch (_: Exception) { uriStr }).name
-                    val extractedFile = File(imagesDir, fileName)
-                    if (extractedFile.exists()) {
-                        return@map bottle.copy(imageUri = Uri.fromFile(extractedFile).toString())
-                    }
-                }
-            }
-            bottle
+            val remappedUri = remapExtractedImageUri(bottle.imageUri, imagesDir)
+            if (remappedUri != bottle.imageUri) bottle.copy(imageUri = remappedUri) else bottle
         }
 
         return rawBackup.copy(
             recipes = updatedRecipes,
-            bottles = updatedBottles
+            bottles = updatedBottles,
         )
+    }
+
+    private fun resolveLocalFile(uriStr: String): File? {
+        if (!uriStr.startsWith("file:") && !uriStr.startsWith("/")) return null
+        return try {
+            if (uriStr.startsWith("file:")) File(URI(uriStr)) else File(uriStr)
+        } catch (_: Exception) {
+            File(uriStr.removePrefix("file://"))
+        }
+    }
+
+    private fun remapExtractedImageUri(uriStr: String?, imagesDir: File): String? {
+        if (uriStr == null) return null
+        if (!uriStr.startsWith("file:") && !uriStr.startsWith("/") && !uriStr.startsWith(IMAGES_PREFIX)) {
+            return uriStr
+        }
+        val fileName = resolveLocalFile(uriStr)?.name ?: File(uriStr).name
+        if (fileName.isBlank()) return uriStr
+        val extractedFile = File(imagesDir, fileName)
+        return if (extractedFile.exists()) extractedFile.toURI().toString() else uriStr
+    }
+
+    companion object {
+        private const val ZIP_HEADER_SIZE = 4
+        private const val BACKUP_JSON_ENTRY = "backup.json"
+        private const val IMAGES_PREFIX = "images/"
     }
 }

@@ -13,15 +13,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cocktailcraft.android.data.local.entity.BottleItem
 import com.cocktailcraft.android.data.local.entity.RecipeWithMissingCount
+import com.cocktailcraft.android.ui.theme.readyStatusColor
 import kotlin.math.roundToInt
+
+private const val DAY_MILLIS = 24 * 60 * 60 * 1000L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,9 +34,14 @@ fun InventoryScreen(
     onAddBottleClick: (Long?) -> Unit,
     onRecipeClick: (Long) -> Unit,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val sheetState = rememberModalBottomSheetState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
     var showRecipesSheet by remember { mutableStateOf(value = false) }
+
+    LifecycleResumeEffect(Unit) {
+        viewModel.refreshTime()
+        onPauseOrDispose {}
+    }
 
     LaunchedEffect(uiState.selectedBottle) {
         if (uiState.selectedBottle != null) {
@@ -43,34 +52,36 @@ fun InventoryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { 
+                title = {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(end = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Inventory")
+                        val countLabel = if (uiState.bottles.size == 1) "1 Item" else "${uiState.bottles.size} Items"
                         Text(
-                            text = "${uiState.bottles.size} Items",
+                            text = countLabel,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
-                }
+                },
             )
         },
         floatingActionButton = {
             FloatingActionButton(onClick = { onAddBottleClick(null) }) {
                 Icon(Icons.Default.Add, contentDescription = "Add Bottle")
             }
-        }
+        },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
         ) {
-            // Search Bar - Aligned with Library
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = { viewModel.onSearchQueryChange(it) },
@@ -85,7 +96,9 @@ fun InventoryScreen(
                             Icon(Icons.Default.Clear, contentDescription = "Clear search")
                         }
                     }
-                } else null,
+                } else {
+                    null
+                },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
             )
@@ -103,9 +116,10 @@ fun InventoryScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(uiState.bottles) { bottle ->
+                    items(uiState.bottles, key = { it.id }) { bottle ->
                         InventoryCard(
                             bottle = bottle,
+                            currentTime = uiState.currentTime,
                             onImageClick = { viewModel.showImage(bottle.imageUri) },
                             onContentClick = { viewModel.selectBottle(bottle) },
                             onEditClick = { onAddBottleClick(bottle.id) },
@@ -116,18 +130,19 @@ fun InventoryScreen(
         }
     }
 
-    if (showRecipesSheet && (uiState.selectedBottle != null)) {
+    val selectedBottle = uiState.selectedBottle
+    if (showRecipesSheet && selectedBottle != null) {
         ModalBottomSheet(
-            onDismissRequest = { 
+            onDismissRequest = {
                 showRecipesSheet = false
                 viewModel.selectBottle(null)
             },
             sheetState = sheetState,
         ) {
             MatchingRecipesList(
-                bottle = uiState.selectedBottle!!,
+                bottle = selectedBottle,
                 recipes = uiState.matchingRecipes,
-            ) { 
+            ) {
                 showRecipesSheet = false
                 viewModel.selectBottle(null)
                 onRecipeClick(it)
@@ -145,13 +160,15 @@ fun InventoryScreen(
 @Composable
 fun InventoryCard(
     bottle: BottleItem,
+    currentTime: Long,
     onImageClick: () -> Unit,
     onContentClick: () -> Unit,
     onEditClick: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val isActuallyInStock = bottle.inStock && ((bottle.expiresAt == null) || (bottle.expiresAt > System.currentTimeMillis()))
-    
+    val isExpired = bottle.expiresAt != null && bottle.expiresAt <= currentTime
+    val isActuallyInStock = bottle.inStock && !isExpired
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -187,7 +204,7 @@ fun InventoryCard(
                     )
                 }
             }
-            
+
             // Middle: Text Content (Clickable for recipes)
             Column(
                 modifier = Modifier
@@ -198,12 +215,13 @@ fun InventoryCard(
                     Text(text = bottle.brandName, style = MaterialTheme.typography.titleLarge)
                     if (!isActuallyInStock) {
                         Spacer(Modifier.width(8.dp))
+                        val badgeLabel = if (!bottle.inStock) "EMPTY" else "EXPIRED"
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = MaterialTheme.shapes.extraSmall,
                         ) {
                             Text(
-                                text = "EMPTY",
+                                text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -217,10 +235,17 @@ fun InventoryCard(
                     color = MaterialTheme.colorScheme.secondary,
                 )
                 if (bottle.expiresAt != null) {
-                    val remainingDays = ((bottle.expiresAt - System.currentTimeMillis()) / (24 * 60 * 60 * 1000L)).coerceAtLeast(0)
+                    val remainingMillis = bottle.expiresAt - currentTime
+                    val remainingDays = (remainingMillis / DAY_MILLIS).coerceAtLeast(0)
+                    val expiryText = when {
+                        remainingMillis <= 0L -> "Expired"
+                        remainingDays == 0L -> "Expires today"
+                        remainingDays == 1L -> "Expires in 1 day"
+                        else -> "Expires in $remainingDays days"
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (remainingDays > 0) "Expires in $remainingDays days" else "Expired",
+                            text = expiryText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f),
@@ -240,7 +265,7 @@ fun InventoryCard(
                     Text(text = bottle.notes, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
-            
+
             // Right: Arrow Button (Go to edit)
             IconButton(onClick = onEditClick) {
                 Icon(
@@ -276,9 +301,9 @@ fun MatchingRecipesList(
                 fontWeight = FontWeight.Bold,
             )
         }
-        
+
         Spacer(modifier = Modifier.height(16.dp))
-        
+
         if (recipes.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -294,11 +319,11 @@ fun MatchingRecipesList(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(recipes) { recipeWithCount ->
+                items(recipes, key = { it.recipe.id }) { recipeWithCount ->
                     val recipe = recipeWithCount.recipe
                     val missingCount = recipeWithCount.missingCount
                     val averageRating = recipeWithCount.averageRating
-                    
+
                     Card(
                         onClick = { onRecipeClick(recipe.id) },
                         modifier = Modifier.fillMaxWidth(),
@@ -345,17 +370,22 @@ fun MatchingRecipesList(
                                         }
                                     }
                                 }
-                                
+
                                 if (missingCount == 0) {
                                     Text(
                                         text = "Ready to make",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF4CAF50),
+                                        color = MaterialTheme.colorScheme.readyStatusColor,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 } else {
+                                    val missingText = if (missingCount == 1) {
+                                        "Missing 1 other ingredient"
+                                    } else {
+                                        "Missing $missingCount other ingredients"
+                                    }
                                     Text(
-                                        text = "Missing $missingCount other ingredients",
+                                        text = missingText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.error,
                                     )

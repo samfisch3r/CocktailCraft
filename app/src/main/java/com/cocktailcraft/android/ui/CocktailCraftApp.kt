@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -32,7 +33,6 @@ import com.cocktailcraft.android.ui.library.RecipeLibraryViewModel
 import com.cocktailcraft.android.ui.navigation.Destination
 import com.cocktailcraft.android.ui.theme.CocktailCraftTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CocktailCraftApp() {
     val navController = rememberNavController()
@@ -41,10 +41,20 @@ fun CocktailCraftApp() {
 
     val showBottomBar = remember(currentDestination) {
         currentDestination?.hasRoute<Destination.Dashboard>() == true ||
-        currentDestination?.hasRoute<Destination.BottleInventory>() == true ||
-        currentDestination?.hasRoute<Destination.RecipeLibrary>() == true
+            currentDestination?.hasRoute<Destination.BottleInventory>() == true ||
+            currentDestination?.hasRoute<Destination.RecipeLibrary>() == true
     }
-    
+
+    fun navigateTopLevel(destination: Destination) {
+        navController.navigate(destination) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     CocktailCraftTheme {
         Scaffold(
             bottomBar = {
@@ -54,54 +64,29 @@ fun CocktailCraftApp() {
                             icon = { Icon(Icons.Default.Home, contentDescription = null) },
                             label = { Text("My Bar") },
                             selected = currentDestination?.hasRoute<Destination.Dashboard>() == true,
-                            onClick = {
-                                navController.navigate(Destination.Dashboard) {
-                                    popUpTo(navController.graph.startDestinationId) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = false
-                                }
-                            }
+                            onClick = { navigateTopLevel(Destination.Dashboard) },
                         )
                         NavigationBarItem(
                             icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
                             label = { Text("Inventory") },
                             selected = currentDestination?.hasRoute<Destination.BottleInventory>() == true,
-                            onClick = {
-                                navController.navigate(Destination.BottleInventory) {
-                                    popUpTo(navController.graph.startDestinationId) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = false
-                                }
-                            }
+                            onClick = { navigateTopLevel(Destination.BottleInventory) },
                         )
                         NavigationBarItem(
                             icon = { Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = null) },
                             label = { Text("Library") },
-                            selected = currentDestination?.hasRoute<Destination.RecipeLibrary>() == true ||
-                                       currentDestination?.hasRoute<Destination.RecipeDetail>() == true,
-                            onClick = {
-                                navController.navigate(Destination.RecipeLibrary) {
-                                    popUpTo(navController.graph.startDestinationId) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = false
-                                }
-                            }
+                            selected = currentDestination?.hasRoute<Destination.RecipeLibrary>() == true,
+                            onClick = { navigateTopLevel(Destination.RecipeLibrary) },
                         )
                     }
                 }
             },
-            contentWindowInsets = WindowInsets(0, 0, 0, 0)
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
         ) { innerPadding ->
             NavHost(
                 navController = navController,
                 startDestination = Destination.Dashboard,
-                modifier = Modifier.padding(innerPadding)
+                modifier = Modifier.padding(innerPadding),
             ) {
                 composable<Destination.Dashboard> {
                     val viewModel: DashboardViewModel = hiltViewModel()
@@ -109,7 +94,7 @@ fun CocktailCraftApp() {
                         viewModel = viewModel,
                         onRecipeClick = { recipeId ->
                             navController.navigate(Destination.RecipeDetail(recipeId))
-                        }
+                        },
                     )
                 }
                 composable<Destination.BottleInventory> {
@@ -117,14 +102,14 @@ fun CocktailCraftApp() {
                     InventoryScreen(
                         viewModel = viewModel,
                         onAddBottleClick = { bottleId -> navController.navigate(Destination.AddBottle(bottleId)) },
-                        onRecipeClick = { recipeId -> navController.navigate(Destination.RecipeDetail(recipeId)) }
+                        onRecipeClick = { recipeId -> navController.navigate(Destination.RecipeDetail(recipeId)) },
                     )
                 }
                 composable<Destination.AddBottle> {
                     val viewModel: AddBottleViewModel = hiltViewModel()
                     AddBottleScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = { navController.popBackStack() },
                     )
                 }
                 composable<Destination.RecipeLibrary> {
@@ -136,14 +121,14 @@ fun CocktailCraftApp() {
                         },
                         onAddRecipeClick = {
                             navController.navigate(Destination.AddEditRecipe())
-                        }
+                        },
                     )
                 }
                 composable<Destination.AddEditRecipe> {
                     val viewModel: AddEditRecipeViewModel = hiltViewModel()
                     AddEditRecipeScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = { navController.popBackStack() },
                     )
                 }
                 composable<Destination.RecipeDetail> {
@@ -158,7 +143,7 @@ fun CocktailCraftApp() {
                         },
                         onBackClick = {
                             navController.popBackStack()
-                        }
+                        },
                     )
                 }
             }

@@ -160,7 +160,7 @@ data class CocktailRecipeEntity(
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index("ingredientId"), Index("assignedBottleId")]
+    indices = [Index("recipeId"), Index("ingredientId"), Index("assignedBottleId")]
 )
 data class RecipeIngredientCrossRefEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -170,6 +170,11 @@ data class RecipeIngredientCrossRefEntity(
     val unit: IngredientUnit,
     val assignedBottleId: Long? = null,
     val preferredBrand: String? = null
+)
+
+data class IngredientUsageCount(
+    val ingredientId: Long,
+    val usageCount: Int
 )
 
 data class RecipeIngredient(

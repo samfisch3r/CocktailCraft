@@ -1,12 +1,12 @@
 package com.cocktailcraft.android.ui.detail
 
-import android.app.Activity
-import android.view.WindowManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -17,17 +17,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cocktailcraft.android.data.local.entity.*
 import java.text.SimpleDateFormat
 import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecipeDetailScreen(
     viewModel: RecipeDetailViewModel,
@@ -35,16 +36,20 @@ fun RecipeDetailScreen(
     onDeleteSuccess: () -> Unit,
     onBackClick: () -> Unit,
 ) {
-    val context = LocalContext.current
-    DisposableEffect(Unit) {
-        val window = (context as? Activity)?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
         onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            view.keepScreenOn = false
         }
     }
 
-    val uiState by viewModel.uiState.collectAsState()
+    LifecycleResumeEffect(Unit) {
+        viewModel.refreshTime()
+        onPauseOrDispose {}
+    }
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     if (uiState.isLoading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -75,16 +80,16 @@ fun RecipeDetailScreen(
                     IconButton(onClick = { showDeleteConfirmation = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete Recipe")
                     }
-                }
+                },
             )
-        }
+        },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
                 if (recipe.imageUri != null) {
@@ -94,18 +99,18 @@ fun RecipeDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(200.dp),
-                        contentScale = ContentScale.Crop
+                        contentScale = ContentScale.Crop,
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                 }
                 Text(text = recipe.name, style = MaterialTheme.typography.headlineMedium)
-                
+
                 Text(
-                    text = "Glass: ${recipe.glassType}", 
+                    text = "Glass: ${recipe.glassType}",
                     style = MaterialTheme.typography.bodyLarge,
                     textDecoration = TextDecoration.Underline,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { showGlassInfo = true }
+                    modifier = Modifier.clickable { showGlassInfo = true },
                 )
             }
 
@@ -162,7 +167,7 @@ fun RecipeDetailScreen(
             onSave = { rating, notes ->
                 viewModel.addRating(rating, notes)
                 showRatingDialog = false
-            }
+            },
         )
     }
 
@@ -177,7 +182,7 @@ fun RecipeDetailScreen(
                         viewModel.deleteRecipe(onDeleteSuccess)
                         showDeleteConfirmation = false
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) {
                     Text("Delete")
                 }
@@ -186,7 +191,7 @@ fun RecipeDetailScreen(
                 TextButton(onClick = { showDeleteConfirmation = false }) {
                     Text("Cancel")
                 }
-            }
+            },
         )
     }
 
@@ -201,7 +206,7 @@ fun RecipeDetailScreen(
             },
             onDelete = {
                 viewModel.deleteRating(rating)
-            }
+            },
         )
     }
 
@@ -209,7 +214,7 @@ fun RecipeDetailScreen(
         MatchingBottlesDialog(
             ingredientName = uiState.selectedIngredientName ?: "",
             bottles = uiState.matchingBottles,
-            onDismiss = { viewModel.clearMatchingBottles() }
+            onDismiss = { viewModel.clearMatchingBottles() },
         )
     }
 }
@@ -225,17 +230,17 @@ fun GlassInfoDialog(
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Icon(
                     painter = painterResource(glassType.iconRes),
                     contentDescription = null,
                     modifier = Modifier.size(120.dp),
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.primary,
                 )
                 Text(
                     text = glassType.description,
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         },
@@ -243,7 +248,7 @@ fun GlassInfoDialog(
             TextButton(onClick = onDismiss) {
                 Text("Got it")
             }
-        }
+        },
     )
 }
 
@@ -258,36 +263,41 @@ fun IngredientItem(
             .padding(vertical = 8.dp)
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            val displayName = ingredient.preferredBrand ?: ingredient.assignedBottleName ?: ingredient.ingredientName
+            val preferredBrand = ingredient.preferredBrand?.takeIf { it.isNotBlank() }
+            val displayName = preferredBrand ?: ingredient.assignedBottleName ?: ingredient.ingredientName
             Text(
                 text = displayName,
-                style = if (ingredient.isAvailable) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.error)
+                style = if (ingredient.isAvailable) {
+                    MaterialTheme.typography.bodyLarge
+                } else {
+                    MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.error)
+                },
             )
-            
+
             if (ingredient.isAvailable) {
                 val subText = when {
                     ingredient.assignedBottleId != null -> "Specific brand selected"
-                    ingredient.preferredBrand != null -> "Preferred brand in stock"
+                    preferredBrand != null -> "Preferred brand in stock"
                     else -> "Stocked: ${ingredient.bottleNames}"
                 }
                 Text(
                     text = subText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
                 )
             } else {
                 val errorText = when {
-                    ingredient.preferredBrand != null -> "Missing preferred brand: ${ingredient.preferredBrand}"
+                    preferredBrand != null -> "Missing preferred brand: $preferredBrand"
                     ingredient.assignedBottleId != null -> "Missing specific brand: ${ingredient.assignedBottleName}"
                     else -> "Missing"
                 }
                 Text(
                     text = errorText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
         }
@@ -297,7 +307,7 @@ fun IngredientItem(
             } else {
                 "${ingredient.amount.formatAmount()} ${ingredient.unit.displayName}"
             },
-            style = MaterialTheme.typography.bodyMedium
+            style = MaterialTheme.typography.bodyMedium,
         )
     }
 }
@@ -315,7 +325,13 @@ fun MatchingBottlesDialog(
             if (bottles.isEmpty()) {
                 Text("No bottles of this type in your inventory.")
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     bottles.forEach { bottle ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp)) {
@@ -333,7 +349,7 @@ fun MatchingBottlesDialog(
             TextButton(onClick = onDismiss) {
                 Text("Close")
             }
-        }
+        },
     )
 }
 
@@ -344,9 +360,9 @@ fun RatingsSection(
 ) {
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(ratings) { rating ->
+        items(ratings, key = { it.id }) { rating ->
             RatingCard(rating, onClick = { onRatingClick(rating) })
         }
     }
@@ -364,7 +380,7 @@ fun RatingCard(
         modifier = Modifier
             .width(200.dp)
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -387,12 +403,12 @@ fun RatingCard(
 fun StarRatingPicker(
     rating: Float,
     onRatingChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         (1..5).forEach { starIndex ->
             val isSelected = starIndex <= rating.toInt()
@@ -401,7 +417,7 @@ fun StarRatingPicker(
                     imageVector = Icons.Default.Star,
                     contentDescription = "$starIndex stars",
                     tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(32.dp),
                 )
             }
         }
@@ -427,7 +443,7 @@ fun RatingSnapshotDialog(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Rating #${rating.versionNumber}")
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -435,14 +451,18 @@ fun RatingSnapshotDialog(
                         Icon(
                             imageVector = Icons.Default.Edit,
                             contentDescription = "Edit Rating",
-                            tint = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (isEditing) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                     IconButton(onClick = onDelete) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Delete Rating",
-                            tint = MaterialTheme.colorScheme.error
+                            tint = MaterialTheme.colorScheme.error,
                         )
                     }
                 }
@@ -452,20 +472,21 @@ fun RatingSnapshotDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 450.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .heightIn(max = 450.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (isEditing) {
                     Text("Change Rating Score:", style = MaterialTheme.typography.titleSmall)
                     StarRatingPicker(
                         rating = editableRating,
-                        onRatingChange = { editableRating = it }
+                        onRatingChange = { editableRating = it },
                     )
                     OutlinedTextField(
                         value = editableNotes,
                         onValueChange = { editableNotes = it },
                         label = { Text("Tweak Notes") },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -473,30 +494,36 @@ fun RatingSnapshotDialog(
                             Icon(
                                 imageVector = Icons.Default.Star,
                                 contentDescription = null,
-                                tint = if (starIndex <= rating.rating.toInt()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.size(24.dp)
+                                tint = if (starIndex <= rating.rating.toInt()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "${rating.rating.toInt()} Stars",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                     if (!rating.tweakNotes.isNullOrBlank()) {
                         Text(
                             text = "Notes: ${rating.tweakNotes}",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
                         )
                     }
                 }
 
                 HorizontalDivider()
                 Text(text = "Ingredients Spec", style = MaterialTheme.typography.titleSmall)
-                ingredients.forEach { 
-                    val name = it.preferredBrand ?: it.assignedBottleName ?: it.ingredientName
+                ingredients.forEach {
+                    val name = it.preferredBrand?.takeIf { brand -> brand.isNotBlank() }
+                        ?: it.assignedBottleName
+                        ?: it.ingredientName
                     val text = if (it.unit == IngredientUnit.TOP_UP) {
                         "• $name: ${it.unit.displayName}"
                     } else {
@@ -515,7 +542,7 @@ fun RatingSnapshotDialog(
                     Button(
                         onClick = {
                             onUpdate(editableRating, editableNotes.ifBlank { null })
-                        }
+                        },
                     ) {
                         Text("Save Rating")
                     }
@@ -530,7 +557,7 @@ fun RatingSnapshotDialog(
             TextButton(onClick = onDismiss) {
                 Text("Close")
             }
-        }
+        },
     )
 }
 
@@ -550,13 +577,13 @@ fun AddRatingDialog(
                 Text("Select Rating:", style = MaterialTheme.typography.titleSmall)
                 StarRatingPicker(
                     rating = rating,
-                    onRatingChange = { rating = it }
+                    onRatingChange = { rating = it },
                 )
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
                     label = { Text("Tweak / Rating Notes") },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
@@ -569,6 +596,6 @@ fun AddRatingDialog(
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
-        }
+        },
     )
 }

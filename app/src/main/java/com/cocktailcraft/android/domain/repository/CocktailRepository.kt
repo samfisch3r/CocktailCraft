@@ -1,17 +1,17 @@
 package com.cocktailcraft.android.domain.repository
 
 import com.cocktailcraft.android.data.local.entity.*
+import com.cocktailcraft.android.domain.model.BarBackup
 import kotlinx.coroutines.flow.Flow
 
 interface CocktailRepository {
     // Ingredients
     fun getAllIngredients(): Flow<List<IngredientEntity>>
-    suspend fun addIngredient(ingredient: IngredientEntity): Long
+    suspend fun getOrCreateIngredient(name: String, isPerishable: Boolean = false): Long
     suspend fun getIngredientById(id: Long): IngredientEntity?
     suspend fun renameOrMergeIngredient(ingredient: IngredientEntity, newName: String)
     suspend fun deleteIngredient(ingredient: IngredientEntity)
-    suspend fun getIngredientUsageCount(ingredientId: Long): Int
-    suspend fun pruneUnusedIngredients()
+    fun getIngredientUsageCounts(): Flow<Map<Long, Int>>
 
     // Bottles
     fun getAllBottles(): Flow<List<BottleItem>>
@@ -20,7 +20,7 @@ interface CocktailRepository {
     suspend fun getBottleById(id: Long): BottleStockEntity?
     suspend fun deleteBottle(bottleId: Long)
     suspend fun getBottlesForIngredient(ingredientId: Long): List<BottleStockEntity>
-    
+
     // Recipes
     fun getRecipesMatchingBottle(bottleId: Long, currentTime: Long): Flow<List<RecipeWithMissingCount>>
     fun getAvailableRecipes(currentTime: Long): Flow<List<RecipeWithRating>>
@@ -32,10 +32,10 @@ interface CocktailRepository {
     suspend fun getIngredientsForRecipe(recipeId: Long, currentTime: Long): List<RecipeIngredient>
     fun getIngredientsForRecipeFlow(recipeId: Long, currentTime: Long): Flow<List<RecipeIngredient>>
     suspend fun saveRecipe(recipe: CocktailRecipeEntity, ingredients: List<RecipeIngredientCrossRefEntity>)
-    
+
     // Backup
-    suspend fun getFullBackup(): com.cocktailcraft.android.domain.model.BarBackup
-    suspend fun restoreBackup(backup: com.cocktailcraft.android.domain.model.BarBackup)
+    suspend fun getFullBackup(): BarBackup
+    suspend fun restoreBackup(backup: BarBackup)
 
     // History
     fun getVersionHistory(recipeId: Long): Flow<List<RecipeVersionHistoryEntity>>
@@ -53,11 +53,11 @@ data class RemoteRecipe(
     val instructions: String,
     val imageUri: String?,
     val glassType: String,
-    val ingredients: List<RemoteIngredient>
+    val ingredients: List<RemoteIngredient>,
 )
 
 data class RemoteIngredient(
     val name: String,
     val amount: Double,
-    val unit: IngredientUnit
+    val unit: IngredientUnit,
 )

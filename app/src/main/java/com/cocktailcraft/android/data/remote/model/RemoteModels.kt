@@ -50,17 +50,24 @@ data class RemoteCocktail(
     val strMeasure15: String? = null
 ) {
     fun getIngredientsWithMeasures(): List<Pair<String, String?>> {
-        val ingredients = listOfNotNull(
+        val ingredients = listOf(
             strIngredient1, strIngredient2, strIngredient3, strIngredient4, strIngredient5,
             strIngredient6, strIngredient7, strIngredient8, strIngredient9, strIngredient10,
-            strIngredient11, strIngredient12, strIngredient13, strIngredient14, strIngredient15
+            strIngredient11, strIngredient12, strIngredient13, strIngredient14, strIngredient15,
         )
         val measures = listOf(
             strMeasure1, strMeasure2, strMeasure3, strMeasure4, strMeasure5,
             strMeasure6, strMeasure7, strMeasure8, strMeasure9, strMeasure10,
-            strMeasure11, strMeasure12, strMeasure13, strMeasure14, strMeasure15
+            strMeasure11, strMeasure12, strMeasure13, strMeasure14, strMeasure15,
         )
-        
-        return ingredients.mapIndexed { index, s -> s to measures.getOrNull(index) }
+
+        return ingredients.zip(measures).mapNotNull { pair ->
+            val trimmedName = pair.first?.trim()
+            if (trimmedName.isNullOrEmpty()) {
+                null
+            } else {
+                trimmedName to pair.second?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
     }
 }

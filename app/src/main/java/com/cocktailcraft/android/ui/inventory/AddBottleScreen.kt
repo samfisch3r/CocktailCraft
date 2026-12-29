@@ -1,12 +1,11 @@
 package com.cocktailcraft.android.ui.inventory
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,16 +19,19 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cocktailcraft.android.data.local.entity.IngredientEntity
+import com.cocktailcraft.android.ui.components.ManageCatalogDialog
+import com.cocktailcraft.android.ui.components.NewIngredientDialog
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddBottleScreen(
     viewModel: AddBottleViewModel,
     onNavigateBack: () -> Unit,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var showAddIngredientDialog by remember { mutableStateOf(value = false) }
     var showManageCatalogDialog by remember { mutableStateOf(value = false) }
@@ -45,7 +47,15 @@ fun AddBottleScreen(
         }
     }
 
+    LaunchedEffect(uiState.userMessage) {
+        uiState.userMessage?.let { message ->
+            snackbarHostState.showSnackbar(message)
+            viewModel.clearUserMessage()
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(if (uiState.bottleId == null) "Add Item" else "Edit Item") },
@@ -57,7 +67,11 @@ fun AddBottleScreen(
                 actions = {
                     if (uiState.bottleId != null) {
                         IconButton(onClick = { showDeleteConfirmation = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Item", tint = MaterialTheme.colorScheme.error)
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Delete Item",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
                     IconButton(onClick = { showManageCatalogDialog = true }) {
@@ -68,9 +82,13 @@ fun AddBottleScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { viewModel.saveBottle() },
+                onClick = {
+                    if (!uiState.isSaving) {
+                        viewModel.saveBottle()
+                    }
+                },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Save Item") },
+                text = { Text(if (uiState.isSaving) "Saving..." else "Save Item") },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -95,6 +113,7 @@ fun AddBottleScreen(
                     onValueChange = { viewModel.onNameChange(it) },
                     label = { Text("Brand/Item Name (e.g. Gin Mare)") },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
 
                 uiState.imageUri?.let {
@@ -107,7 +126,7 @@ fun AddBottleScreen(
                         contentScale = ContentScale.Fit,
                     )
                 }
-                
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -124,11 +143,15 @@ fun AddBottleScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(if (uiState.imageUri != null) "Change Photo" else "Add Photo")
                     }
-                    
+
                     OutlinedButton(
                         onClick = {
-                            val query = uiState.name.ifBlank { "liquor bottle" }
-                            val intent = Intent(Intent.ACTION_VIEW, "https://www.google.com/search?q=$query+bottle&tbm=isch".toUri())
+                            val query = uiState.name.trim().ifBlank { "liquor" }
+                            val encodedQuery = Uri.encode("$query bottle")
+                            val intent = Intent(
+                                Intent.ACTION_VIEW,
+                                "https://www.google.com/search?q=$encodedQuery&tbm=isch".toUri(),
+                            )
                             context.startActivity(intent)
                         },
                         modifier = Modifier.weight(1f),
@@ -144,7 +167,7 @@ fun AddBottleScreen(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -189,7 +212,7 @@ fun AddBottleScreen(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                 )
-                
+
                 Spacer(modifier = Modifier.height(80.dp))
             }
         }
@@ -197,6 +220,8 @@ fun AddBottleScreen(
 
     if (showAddIngredientDialog) {
         NewIngredientDialog(
+            title = "New Catalog Ingredient",
+            label = "Name (e.g. Gin)",
             onDismiss = { showAddIngredientDialog = false },
         ) { name ->
             viewModel.onAddNewIngredient(name)
@@ -240,88 +265,6 @@ fun AddBottleScreen(
 }
 
 @Composable
-fun ManageCatalogDialog(
-    ingredients: List<IngredientEntity>,
-    usages: Map<Long, Int>,
-    onDismiss: () -> Unit,
-    onDelete: (IngredientEntity) -> Unit,
-    onRename: (IngredientEntity, String) -> Unit,
-) {
-    var editingIngredient by remember { mutableStateOf<IngredientEntity?>(null) }
-    var editName by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Manage Ingredient Catalog") },
-        text = {
-            Column {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(ingredients) { ingredient ->
-                        val usageCount = usages[ingredient.id] ?: 0
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            if (editingIngredient?.id == ingredient.id) {
-                                OutlinedTextField(
-                                    value = editName,
-                                    onValueChange = { editName = it },
-                                    modifier = Modifier.weight(1f),
-                                    trailingIcon = {
-                                        IconButton(onClick = { 
-                                            onRename(ingredient, editName)
-                                            editingIngredient = null
-                                        }) {
-                                            Icon(Icons.Default.Check, contentDescription = "Save")
-                                        }
-                                    },
-                                )
-                            } else {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(ingredient.name, style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        text = if (usageCount > 0) "Used in $usageCount items" else "Unused",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (usageCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                                    )
-                                }
-                                Row {
-                                    IconButton(onClick = { 
-                                        editingIngredient = ingredient
-                                        editName = ingredient.name
-                                    }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Rename")
-                                    }
-                                    IconButton(
-                                        onClick = { onDelete(ingredient) },
-                                        enabled = usageCount == 0,
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Delete, 
-                                            contentDescription = "Delete", 
-                                            tint = if (usageCount == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun IngredientPicker(
     selected: IngredientEntity?,
     available: List<IngredientEntity>,
@@ -358,36 +301,4 @@ fun IngredientPicker(
             }
         }
     }
-}
-
-@Composable
-fun NewIngredientDialog(
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
-    var name by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New Catalog Ingredient") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name (e.g. Gin)") },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(name) }) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
 }

@@ -9,10 +9,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.sqrt
 
 class ShakeDetector(
-    private val onShake: () -> Unit
+    private val onShake: () -> Unit,
 ) : SensorEventListener {
 
     private var lastShakeTime: Long = 0
@@ -33,7 +36,7 @@ class ShakeDetector(
 
         val gForce = sqrt((gX * gX + gY * gY + gZ * gZ).toDouble())
 
-        // Threshold of ~2.5g for a intentional shake
+        // Threshold of ~2.5g for an intentional shake
         if (gForce > 2.5) {
             if (currentTime - lastShakeTime > 1000) {
                 lastShakeTime = currentTime
@@ -48,24 +51,52 @@ class ShakeDetector(
 @Composable
 fun OnShakeListener(enabled: Boolean = true, onShake: () -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnShake = rememberUpdatedState(onShake)
 
-    DisposableEffect(enabled, context) {
+    DisposableEffect(enabled, context, lifecycleOwner) {
         if (!enabled) return@DisposableEffect onDispose {}
 
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sensorManager == null || accelerometer == null) {
+            return@DisposableEffect onDispose {}
+        }
 
         val detector = ShakeDetector {
             currentOnShake.value()
         }
 
-        if (sensorManager != null && accelerometer != null) {
-            sensorManager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_UI)
+        var isRegistered = false
+        fun register() {
+            if (!isRegistered) {
+                sensorManager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_UI)
+                isRegistered = true
+            }
+        }
+        fun unregister() {
+            if (isRegistered) {
+                sensorManager.unregisterListener(detector)
+                isRegistered = false
+            }
         }
 
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> register()
+                Lifecycle.Event.ON_PAUSE -> unregister()
+                else -> Unit
+            }
+        }
+
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            register()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
         onDispose {
-            sensorManager?.unregisterListener(detector)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregister()
         }
     }
 }

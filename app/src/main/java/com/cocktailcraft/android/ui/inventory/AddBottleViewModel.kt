@@ -23,12 +23,15 @@ data class AddBottleUiState(
     val availableIngredients: List<IngredientEntity> = emptyList(),
     val ingredientUsages: Map<Long, Int> = emptyMap(),
     val isTemporary: Boolean = false,
+    val existingExpiresAt: Long? = null,
     val inStock: Boolean = true,
     val notes: String = "",
     val imageUri: Uri? = null,
+    val isSaving: Boolean = false,
     val isSaved: Boolean = false,
     val isDeleted: Boolean = false,
     val isInitialLoadDone: Boolean = false,
+    val userMessage: String? = null,
 )
 
 @HiltViewModel
@@ -44,30 +47,29 @@ class AddBottleViewModel @Inject constructor(
     val uiState: StateFlow<AddBottleUiState> = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            // Wait for ingredients to load first
-            repository.getAllIngredients()
-                .onEach { ingredients ->
-                    _uiState.update { it.copy(availableIngredients = ingredients) }
-                    refreshUsageCounts()
+        combine(
+            repository.getAllIngredients(),
+            repository.getIngredientUsageCounts(),
+        ) { ingredients, usages ->
+            _uiState.update { state ->
+                val updatedSelected = state.selectedIngredient?.let { selected ->
+                    ingredients.find { it.id == selected.id } ?: selected
                 }
-                .take(1)
-                .collect()
+                state.copy(
+                    availableIngredients = ingredients,
+                    ingredientUsages = usages,
+                    selectedIngredient = updatedSelected,
+                )
+            }
+        }.launchIn(viewModelScope)
 
+        viewModelScope.launch {
             if (bottleId != null) {
                 loadExistingBottle(bottleId)
             } else {
                 _uiState.update { it.copy(isInitialLoadDone = true) }
             }
         }
-
-        // Continue tracking ingredient updates
-        repository.getAllIngredients()
-            .onEach { ingredients -> 
-                _uiState.update { it.copy(availableIngredients = ingredients) }
-                refreshUsageCounts()
-            }
-            .launchIn(viewModelScope)
     }
 
     private suspend fun loadExistingBottle(id: Long) {
@@ -81,6 +83,7 @@ class AddBottleViewModel @Inject constructor(
                     notes = bottle.notes ?: "",
                     imageUri = bottle.imageUri?.toUri(),
                     isTemporary = bottle.expiresAt != null,
+                    existingExpiresAt = bottle.expiresAt,
                     inStock = bottle.inStock,
                     isInitialLoadDone = true,
                 )
@@ -110,6 +113,10 @@ class AddBottleViewModel @Inject constructor(
         _uiState.update { it.copy(notes = notes) }
     }
 
+    fun clearUserMessage() {
+        _uiState.update { it.copy(userMessage = null) }
+    }
+
     fun onImageSelected(uri: Uri?) {
         viewModelScope.launch {
             val localUri = uri?.let { filePersistenceHelper.saveImageToInternalStorage(it) }
@@ -119,29 +126,43 @@ class AddBottleViewModel @Inject constructor(
 
     fun saveBottle() {
         val state = _uiState.value
-        if (state.name.isBlank() || (state.selectedIngredient == null)) return
+        if (state.isSaving) return
+
+        val trimmedName = state.name.trim()
+        if (trimmedName.isEmpty()) {
+            _uiState.update { it.copy(userMessage = "Please enter a brand or item name.") }
+            return
+        }
+        val selectedIngredient = state.selectedIngredient
+        if (selectedIngredient == null) {
+            _uiState.update { it.copy(userMessage = "Please select a catalog ingredient.") }
+            return
+        }
 
         viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true) }
             val expiresAt = if (state.isTemporary) {
-                System.currentTimeMillis() + (7 * 24 * 60 * 60 * 1000L)
-            } else null
+                state.existingExpiresAt ?: (System.currentTimeMillis() + SEVEN_DAYS_MILLIS)
+            } else {
+                null
+            }
 
             val bottle = BottleStockEntity(
                 id = state.bottleId ?: 0,
-                ingredientId = state.selectedIngredient.id,
-                name = state.name,
-                notes = state.notes.takeIf { it.isNotBlank() },
+                ingredientId = selectedIngredient.id,
+                name = trimmedName,
+                notes = state.notes.trim().takeIf { it.isNotEmpty() },
                 imageUri = state.imageUri?.toString(),
                 expiresAt = expiresAt,
                 inStock = state.inStock,
             )
-            
+
             if (state.bottleId == null) {
                 repository.addBottle(bottle)
             } else {
                 repository.updateBottle(bottle)
             }
-            _uiState.update { it.copy(isSaved = true) }
+            _uiState.update { it.copy(isSaving = false, isSaved = true) }
         }
     }
 
@@ -154,10 +175,14 @@ class AddBottleViewModel @Inject constructor(
     }
 
     fun onAddNewIngredient(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val newIngredient = IngredientEntity(name = name, isPerishable = false)
-            val newId = repository.addIngredient(newIngredient)
-            _uiState.update { it.copy(selectedIngredient = newIngredient.copy(id = newId)) }
+            val id = repository.getOrCreateIngredient(trimmed)
+            val saved = repository.getIngredientById(id)
+            if (saved != null) {
+                _uiState.update { it.copy(selectedIngredient = saved) }
+            }
         }
     }
 
@@ -168,15 +193,14 @@ class AddBottleViewModel @Inject constructor(
     }
 
     fun renameIngredient(ingredient: IngredientEntity, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            repository.renameOrMergeIngredient(ingredient, newName)
+            repository.renameOrMergeIngredient(ingredient, trimmed)
         }
     }
 
-    private fun refreshUsageCounts() {
-        viewModelScope.launch {
-            val counts = _uiState.value.availableIngredients.associateBy({ it.id }, { repository.getIngredientUsageCount(it.id) })
-            _uiState.update { it.copy(ingredientUsages = counts) }
-        }
+    companion object {
+        private const val SEVEN_DAYS_MILLIS = 7 * 24 * 60 * 60 * 1000L
     }
 }
